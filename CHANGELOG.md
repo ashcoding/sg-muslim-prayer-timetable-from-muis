@@ -2,6 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.0.0.202611291331] - 2026-11-29
+### Fixed
+- Resized `brand/icon.png` to 256x256 and preserved the 512x512 asset as `brand/icon@2x.png` to satisfy Hassfest brand image checks.
+
 ## [1.0.0.202611291311] - 2026-11-29
 ### Fixed
 - Prevented next-year schedule prefetch failures in November/December from overwriting `sync_status` to `failed`.
