@@ -109,7 +109,7 @@ class MuslimPrayerStatusSensor(SensorEntity):
     @property
     def native_value(self):
         """Return the sync status."""
-        today = datetime.date.today()
+        today = dt_util.now().date()
         # Verify if current year's data is loaded
         if not self.coordinator.data:
             return "missing_schedule_data"

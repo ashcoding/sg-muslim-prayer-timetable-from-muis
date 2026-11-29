@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.0.0.202611291311] - 2026-11-29
+### Fixed
+- Prevented next-year schedule prefetch failures in November/December from overwriting `sync_status` to `failed`.
+- Standardized coordinator and status sensor date/time checks on `dt_util.now()` so Home Assistant's configured timezone is used even on UTC hosts.
+- Updated coordinator unit tests to cover `dt_util.now()` and next-year prefetch failure handling.
+
 ## [1.0.0.202611291237] - 2026-11-29
 ### Fixed
 - Fixed year rollover in `MuslimPrayerCoordinator` so preloaded next-year schedules are promoted on January 1 and stale previous-year data triggers a reload.

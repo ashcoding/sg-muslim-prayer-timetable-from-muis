@@ -7,6 +7,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN, CONF_COLLECTION_ID
 
@@ -41,15 +42,20 @@ class MuslimPrayerCoordinator:
         self.entry.async_on_unload(self._periodic_listener)
         
         # Trigger an immediate check at startup
-        await self.async_periodic_check(datetime.datetime.now())
+        await self.async_periodic_check(dt_util.now())
 
     def _get_store(self, year: int) -> Store:
         """Get the storage helper for a specific year."""
         return Store(self.hass, 1, f"muslim_prayers_{year}")
 
+    def _set_fetch_failed(self, year: int) -> None:
+        """Only mark sync_status as failed when fetching the current year fails."""
+        if year == dt_util.now().year:
+            self.sync_status = "failed"
+
     async def async_load_current_year_data(self):
         """Load current year's data from cache, or fetch it if missing."""
-        today = datetime.date.today()
+        today = dt_util.now().date()
         current_year = today.year
         
         # Load current year cache
@@ -84,7 +90,7 @@ class MuslimPrayerCoordinator:
                 async with session.get(collection_url, timeout=15) as response:
                     if response.status != 200:
                         _LOGGER.error("Failed to fetch collection metadata, status: %s", response.status)
-                        self.sync_status = "failed"
+                        self._set_fetch_failed(year)
                         return False
                     
                     payload = await response.json()
@@ -112,7 +118,7 @@ class MuslimPrayerCoordinator:
                     
                     if not target_resource_id:
                         _LOGGER.warning("Could not find dataset for year %s in collection %s", year, self.collection_id)
-                        self.sync_status = "failed"
+                        self._set_fetch_failed(year)
                         return False
                     
                     # 2. Download matching year's datastore records
@@ -120,23 +126,23 @@ class MuslimPrayerCoordinator:
                     async with session.get(datastore_url, timeout=15) as ds_res:
                         if ds_res.status != 200:
                             _LOGGER.error("Failed to download datastore for resource %s", target_resource_id)
-                            self.sync_status = "failed"
+                            self._set_fetch_failed(year)
                             return False
                         
                         ds_payload = await ds_res.json()
                         if not ds_payload.get("success"):
                             _LOGGER.error("Datastore search returned unsuccessful: %s", ds_payload)
-                            self.sync_status = "failed"
+                            self._set_fetch_failed(year)
                             return False
                         
                         records = ds_payload.get("result", {}).get("records", [])
                         if not records:
                             _LOGGER.error("No records found in datastore response")
-                            self.sync_status = "failed"
+                            self._set_fetch_failed(year)
                             return False
                         
                         # 3. Cache the records locally
-                        now_str = datetime.datetime.now().isoformat()
+                        now_str = dt_util.now().isoformat()
                         year_store = self._get_store(year)
                         await year_store.async_save({
                             "records": records,
@@ -144,7 +150,7 @@ class MuslimPrayerCoordinator:
                         })
                         
                         # Update current state if it matches active year
-                        current_year = datetime.date.today().year
+                        current_year = dt_util.now().year
                         if year == current_year:
                             self.data = records
                             self.data_year = year
@@ -159,7 +165,7 @@ class MuslimPrayerCoordinator:
                         
         except Exception as err:
             _LOGGER.error("Error fetching and caching individual year %s: %s", year, err)
-            self.sync_status = "failed"
+            self._set_fetch_failed(year)
             return False
 
     def _promote_next_year_if_ready(self, current_year: int) -> bool:
@@ -180,7 +186,7 @@ class MuslimPrayerCoordinator:
 
     async def async_periodic_check(self, now_time):
         """Run periodic check to fetch current year data (if missing) and next year data (if in Nov/Dec and missing)."""
-        today = datetime.date.today()
+        today = dt_util.now().date()
         current_year = today.year
         
         # 1. Reload or promote current year's data if missing or stale from a previous year
@@ -205,7 +211,7 @@ class MuslimPrayerCoordinator:
             next_year_cache = await next_year_store.async_load()
             
             if not next_year_cache and not self.next_year_data:
-                now = datetime.datetime.now()
+                now = dt_util.now()
                 if (
                     self._last_next_year_check is None
                     or now - self._last_next_year_check > timedelta(days=7)
@@ -221,7 +227,7 @@ class MuslimPrayerCoordinator:
     def get_schedule_for_date(self, date_str: str):
         """Get the prayer schedule record for a specific date (YYYY-MM-DD)."""
         year = int(date_str.split("-")[0])
-        current_year = datetime.date.today().year
+        current_year = dt_util.now().year
         
         # Pick the active dataset array
         if year == current_year:

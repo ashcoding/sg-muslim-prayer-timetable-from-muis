@@ -48,13 +48,12 @@ async def test_year_rollover_promotes_preloaded_next_year_data() -> None:
     coordinator.next_year_data = [{"Date": "2027-01-01", "Subuh": "05:46"}]
     coordinator.next_year_data_year = 2027
 
-    fake_today = datetime.date(2027, 1, 1)
+    fake_now = datetime.datetime(2027, 1, 1, 0, 5)
     with patch(
-        "custom_components.sg_muslim_prayer_timetable_from_muis.coordinator.datetime"
-    ) as mock_dt:
-        mock_dt.date.today.return_value = fake_today
-        mock_dt.datetime.now.return_value = datetime.datetime(2027, 1, 1, 0, 5)
-        await coordinator.async_periodic_check(datetime.datetime(2027, 1, 1, 0, 5))
+        "custom_components.sg_muslim_prayer_timetable_from_muis.coordinator.dt_util.now",
+        return_value=fake_now,
+    ):
+        await coordinator.async_periodic_check(fake_now)
 
         assert coordinator.data_year == 2027
         assert coordinator.data == [{"Date": "2027-01-01", "Subuh": "05:46"}]
@@ -76,17 +75,35 @@ async def test_year_rollover_reloads_when_next_year_not_preloaded() -> None:
     coordinator.data = [{"Date": "2026-12-31", "Subuh": "05:45"}]
     coordinator.data_year = 2026
 
-    fake_today = datetime.date(2027, 1, 1)
+    fake_now = datetime.datetime(2027, 1, 1, 2, 0)
     with (
         patch(
-            "custom_components.sg_muslim_prayer_timetable_from_muis.coordinator.datetime"
-        ) as mock_dt,
+            "custom_components.sg_muslim_prayer_timetable_from_muis.coordinator.dt_util.now",
+            return_value=fake_now,
+        ),
         patch.object(
             coordinator, "async_load_current_year_data", new=AsyncMock()
         ) as mock_load,
     ):
-        mock_dt.date.today.return_value = fake_today
-        mock_dt.datetime.now.return_value = datetime.datetime(2027, 1, 1, 2, 0)
-        await coordinator.async_periodic_check(datetime.datetime(2027, 1, 1, 2, 0))
+        await coordinator.async_periodic_check(fake_now)
 
     mock_load.assert_awaited_once()
+
+
+def test_set_fetch_failed_ignores_next_year() -> None:
+    """Next-year prefetch failure should not overwrite current year's sync_status."""
+    hass = MagicMock()
+    entry = _make_entry()
+    coordinator = MuslimPrayerCoordinator(hass, entry)
+    coordinator.sync_status = "success"
+
+    fake_now = datetime.datetime(2026, 11, 29, 13, 0)
+    with patch(
+        "custom_components.sg_muslim_prayer_timetable_from_muis.coordinator.dt_util.now",
+        return_value=fake_now,
+    ):
+        coordinator._set_fetch_failed(2027)
+        assert coordinator.sync_status == "success"
+
+        coordinator._set_fetch_failed(2026)
+        assert coordinator.sync_status == "failed"
