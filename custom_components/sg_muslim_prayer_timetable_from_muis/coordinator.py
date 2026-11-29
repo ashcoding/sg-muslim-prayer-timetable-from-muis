@@ -7,11 +7,16 @@ from homeassistant.core import HomeAssistant
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN, CONF_COLLECTION_ID
 
 _LOGGER = logging.getLogger(__name__)
+
+EXPECTED_RECORD_KEYS = {"Date", "Subuh", "Syuruk", "Zohor", "Asar", "Maghrib", "Isyak"}
+ISSUE_UPSTREAM_SCHEMA = "upstream_schema_changed"
+ISSUE_LEARN_MORE_URL = "https://github.com/ashcoding/sg-muslim-prayer-timetable-from-muis/issues"
 
 class MuslimPrayerCoordinator:
     """Class to manage fetching and caching SG Muslim Prayer Timetable from MUIS."""
@@ -27,6 +32,7 @@ class MuslimPrayerCoordinator:
         self.next_year_data_year: int | None = None
         self.last_sync_success = None
         self.sync_status = "initial"
+        self.schema_error: str | None = None
         self._periodic_listener = None
         self._last_next_year_check = None
 
@@ -50,8 +56,43 @@ class MuslimPrayerCoordinator:
 
     def _set_fetch_failed(self, year: int) -> None:
         """Only mark sync_status as failed when fetching the current year fails."""
-        if year == dt_util.now().year:
+        if year == dt_util.now().year and self.sync_status != "schema_changed":
             self.sync_status = "failed"
+
+    def _validate_records(self, records: list[dict]) -> str | None:
+        """Return an error reason if downloaded records do not match expected MUIS schema."""
+        sample = records[0]
+        if not isinstance(sample, dict):
+            return "Datastore record is not a JSON object"
+        missing = sorted(EXPECTED_RECORD_KEYS - set(sample.keys()))
+        if missing:
+            return f"Missing expected fields: {', '.join(missing)}"
+        date_val = sample.get("Date")
+        if not isinstance(date_val, str) or len(date_val.split("-")) != 3:
+            return f"Unexpected Date format: {date_val!r}"
+        return None
+
+    def _report_schema_issue(self, year: int, reason: str) -> None:
+        """Surface an upstream format change in Home Assistant Repairs and status sensor."""
+        _LOGGER.error("Upstream data.gov.sg schema change detected for %s: %s", year, reason)
+        self.sync_status = "schema_changed"
+        self.schema_error = reason
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            ISSUE_UPSTREAM_SCHEMA,
+            is_fixable=False,
+            severity=ir.IssueSeverity.ERROR,
+            translation_key=ISSUE_UPSTREAM_SCHEMA,
+            translation_placeholders={"year": str(year), "reason": reason},
+            learn_more_url=ISSUE_LEARN_MORE_URL,
+        )
+
+    def _clear_schema_issue(self) -> None:
+        """Clear any previously reported upstream schema issue after a valid fetch."""
+        if self.schema_error is not None:
+            self.schema_error = None
+        ir.async_delete_issue(self.hass, DOMAIN, ISSUE_UPSTREAM_SCHEMA)
 
     async def async_load_current_year_data(self):
         """Load current year's data from cache, or fetch it if missing."""
@@ -94,7 +135,15 @@ class MuslimPrayerCoordinator:
                         return False
                     
                     payload = await response.json()
-                    child_datasets = payload.get("data", {}).get("collectionMetadata", {}).get("childDatasets", [])
+                    collection_meta = payload.get("data", {}).get("collectionMetadata")
+                    if not isinstance(collection_meta, dict) or not isinstance(
+                        collection_meta.get("childDatasets"), list
+                    ):
+                        self._report_schema_issue(
+                            year, "Unexpected collectionMetadata structure from data.gov.sg"
+                        )
+                        return False
+                    child_datasets = collection_meta["childDatasets"]
                     
                     # 1. Loop through child datasets to find the target year
                     target_resource_id = None
@@ -140,6 +189,13 @@ class MuslimPrayerCoordinator:
                             _LOGGER.error("No records found in datastore response")
                             self._set_fetch_failed(year)
                             return False
+
+                        schema_err = self._validate_records(records)
+                        if schema_err:
+                            self._report_schema_issue(year, schema_err)
+                            return False
+
+                        self._clear_schema_issue()
                         
                         # 3. Cache the records locally
                         now_str = dt_util.now().isoformat()

@@ -9,5 +9,11 @@
         }
       }
     }
+  },
+  "issues": {
+    "upstream_schema_changed": {
+      "title": "MUIS prayer timetable format changed ({year})",
+      "description": "The dataset returned by data.gov.sg for {year} no longer matches the expected format ({reason}). Please check for an integration update."
+    }
   }
 }

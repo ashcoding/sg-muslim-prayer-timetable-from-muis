@@ -109,6 +109,9 @@ class MuslimPrayerStatusSensor(SensorEntity):
     @property
     def native_value(self):
         """Return the sync status."""
+        if self.coordinator.sync_status == "schema_changed":
+            return "schema_changed"
+
         today = dt_util.now().date()
         # Verify if current year's data is loaded
         if not self.coordinator.data:
@@ -131,5 +134,6 @@ class MuslimPrayerStatusSensor(SensorEntity):
             "has_next_year_data": len(self.coordinator.next_year_data) > 0,
             "current_year_records_count": len(self.coordinator.data),
             "next_year_records_count": len(self.coordinator.next_year_data),
+            "schema_error": self.coordinator.schema_error,
         }
 
