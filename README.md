@@ -32,7 +32,7 @@ This directory contains **SG Muslim Prayer Timetable from MUIS**: a native Home 
 2. Restart Home Assistant.
 3. Go to **Settings > Devices & Services > Add Integration**.
 4. Search for **"SG Muslim Prayer Timetable from MUIS"** and click add.
-5. (Optional) Provide a custom dataset Resource ID or Collection ID, or leave it as default to use the pre-consolidated 2024-2026 data.
+5. (Optional) Provide a custom **Collection ID**, or leave it as default (`2312`) to use the Singapore Muslim Prayer Timetables collection on `data.gov.sg`.
 
 ---
 
@@ -61,8 +61,8 @@ This automation triggers when the Zohor timestamp is reached and plays a local A
 alias: "Play Azan at Zohor"
 description: "Triggered by the MUIS Zohor sensor to play Azan audio on a media player"
 trigger:
-  - platform: time
-    sensor: sensor.sg_muis_zohor_prayer
+  - trigger: time
+    at: sensor.sg_muis_zohor_prayer
 action:
   - action: media_player.play_media
     target:
@@ -79,8 +79,8 @@ This automation triggers at the exact time of Maghrib to turn on light switches:
 alias: "Turn on Living Room Lights at Maghrib"
 description: "Automatically turns on living room lights when Maghrib prayer starts"
 trigger:
-  - platform: time
-    sensor: sensor.sg_muis_maghrib_prayer
+  - trigger: time
+    at: sensor.sg_muis_maghrib_prayer
 action:
   - action: light.turn_on
     target:
@@ -96,8 +96,8 @@ This automation triggers at Subuh, playing the Azan audio on your smart speaker 
 alias: "Subuh Wake Up Routine"
 description: "Plays Azan and turns on lights at Subuh time"
 trigger:
-  - platform: time
-    sensor: sensor.sg_muis_subuh_prayer
+  - trigger: time
+    at: sensor.sg_muis_subuh_prayer
 action:
   - action: media_player.play_media
     target:

@@ -21,7 +21,9 @@ class MuslimPrayerCoordinator:
         self.collection_id = entry.data.get(CONF_COLLECTION_ID)
         
         self.data = []  # Current year's data records
+        self.data_year: int | None = None
         self.next_year_data = []  # Preloaded next year's data (used in Dec)
+        self.next_year_data_year: int | None = None
         self.last_sync_success = None
         self.sync_status = "initial"
         self._periodic_listener = None
@@ -36,6 +38,7 @@ class MuslimPrayerCoordinator:
         self._periodic_listener = async_track_time_interval(
             self.hass, self.async_periodic_check, timedelta(hours=2)
         )
+        self.entry.async_on_unload(self._periodic_listener)
         
         # Trigger an immediate check at startup
         await self.async_periodic_check(datetime.datetime.now())
@@ -55,6 +58,7 @@ class MuslimPrayerCoordinator:
         if cached_data:
             _LOGGER.info("Loaded cached Muslim Prayer times for %s", current_year)
             self.data = cached_data.get("records", [])
+            self.data_year = current_year
             self.last_sync_success = cached_data.get("last_sync")
             self.sync_status = "success"
         else:
@@ -67,6 +71,7 @@ class MuslimPrayerCoordinator:
             next_year_cache = await next_year_store.async_load()
             if next_year_cache:
                 self.next_year_data = next_year_cache.get("records", [])
+                self.next_year_data_year = current_year + 1
                 _LOGGER.info("Preloaded next year's cached prayer times for %s", current_year + 1)
 
     async def async_fetch_individual_year(self, year: int) -> bool:
@@ -142,10 +147,12 @@ class MuslimPrayerCoordinator:
                         current_year = datetime.date.today().year
                         if year == current_year:
                             self.data = records
+                            self.data_year = year
                             self.last_sync_success = now_str
                             self.sync_status = "success"
                         elif year == current_year + 1:
                             self.next_year_data = records
+                            self.next_year_data_year = year
                             
                         _LOGGER.info("Successfully fetched and cached %s records for year %s", len(records), year)
                         return True
@@ -155,15 +162,41 @@ class MuslimPrayerCoordinator:
             self.sync_status = "failed"
             return False
 
+    def _promote_next_year_if_ready(self, current_year: int) -> bool:
+        """Promote preloaded next-year data when the calendar year rolls over."""
+        if (
+            self.data_year != current_year
+            and self.next_year_data
+            and self.next_year_data_year == current_year
+        ):
+            _LOGGER.info("Promoting preloaded schedule for %s", current_year)
+            self.data = self.next_year_data
+            self.data_year = current_year
+            self.next_year_data = []
+            self.next_year_data_year = None
+            self.sync_status = "success"
+            return True
+        return False
+
     async def async_periodic_check(self, now_time):
         """Run periodic check to fetch current year data (if missing) and next year data (if in Nov/Dec and missing)."""
         today = datetime.date.today()
         current_year = today.year
         
-        # 1. Retry current year's data if it is missing from memory
-        if not self.data:
-            _LOGGER.info("Current year schedule data is missing. Retrying fetch from data.gov.sg...")
-            await self.async_fetch_individual_year(current_year)
+        # 1. Reload or promote current year's data if missing or stale from a previous year
+        if not self.data or self.data_year != current_year:
+            if not self._promote_next_year_if_ready(current_year):
+                if self.data_year is not None and self.data_year != current_year:
+                    _LOGGER.info(
+                        "Year rolled over from %s to %s; reloading current year's schedule...",
+                        self.data_year,
+                        current_year,
+                    )
+                    self.data = []
+                    self.data_year = None
+                else:
+                    _LOGGER.info("Current year schedule data is missing. Reloading...")
+                await self.async_load_current_year_data()
             
         # 2. Fetch next year's data in November/December if missing (once a week)
         if today.month in [11, 12]:
@@ -191,7 +224,13 @@ class MuslimPrayerCoordinator:
         current_year = datetime.date.today().year
         
         # Pick the active dataset array
-        records = self.data if year == current_year else self.next_year_data
+        if year == current_year:
+            self._promote_next_year_if_ready(current_year)
+            records = self.data if self.data_year == current_year else []
+        elif year == current_year + 1:
+            records = self.next_year_data if self.next_year_data_year == year else []
+        else:
+            records = []
         
         for rec in records:
             if rec.get("Date") == date_str:
