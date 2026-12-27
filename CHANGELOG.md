@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.0.0.202612270902] - 2026-12-27
+### Added
+- Added fallback standalone dataset lookup (`KNOWN_YEAR_DATASETS`) for years published outside Collection `2312` on `data.gov.sg`, including the standalone 2027 timetable (`d_834d4037a006fcf90d5793012bf67ba9`).
+- Added an Options Flow (**Configure**) allowing users to optionally specify a custom standalone dataset ID (`d_...`) for future years without waiting for an integration update.
+- Added coordinator unit tests for standalone dataset fallback and custom dataset ID options.
+
 ## [1.0.0.202611291331] - 2026-11-29
 ### Fixed
 - Resized `brand/icon.png` to 256x256 and preserved the 512x512 asset as `brand/icon@2x.png` to satisfy Hassfest brand image checks.

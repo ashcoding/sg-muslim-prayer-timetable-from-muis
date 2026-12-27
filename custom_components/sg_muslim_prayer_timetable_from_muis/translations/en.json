@@ -9,5 +9,16 @@
         }
       }
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "SG Muslim Prayer Timetable Options",
+        "description": "Optionally specify a standalone dataset ID (e.g. d_...) if a year is published outside Collection 2312.",
+        "data": {
+          "custom_dataset_id": "Custom Standalone Dataset ID (Optional)"
+        }
+      }
+    }
   }
 }

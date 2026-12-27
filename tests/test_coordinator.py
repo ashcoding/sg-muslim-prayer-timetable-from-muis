@@ -3,14 +3,19 @@ import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
-from custom_components.sg_muslim_prayer_timetable_from_muis.const import CONF_COLLECTION_ID
+from custom_components.sg_muslim_prayer_timetable_from_muis.const import (
+    CONF_COLLECTION_ID,
+    CONF_CUSTOM_DATASET_ID,
+    KNOWN_YEAR_DATASETS,
+)
 from custom_components.sg_muslim_prayer_timetable_from_muis.coordinator import MuslimPrayerCoordinator
 
 
-def _make_entry(collection_id: str = "2312") -> MagicMock:
+def _make_entry(collection_id: str = "2312", custom_dataset_id: str = "") -> MagicMock:
     entry = MagicMock()
     entry.entry_id = "test_entry"
     entry.data = {CONF_COLLECTION_ID: collection_id}
+    entry.options = {CONF_CUSTOM_DATASET_ID: custom_dataset_id} if custom_dataset_id else {}
     entry.async_on_unload = MagicMock()
     return entry
 
@@ -107,3 +112,64 @@ def test_set_fetch_failed_ignores_next_year() -> None:
 
         coordinator._set_fetch_failed(2026)
         assert coordinator.sync_status == "failed"
+
+
+class _FakeResponse:
+    def __init__(self, status: int, payload: dict):
+        self.status = status
+        self._payload = payload
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return False
+
+    async def json(self):
+        return self._payload
+
+
+class _FakeSession:
+    def __init__(self, responses: dict[str, _FakeResponse]):
+        self._responses = responses
+
+    def get(self, url: str, timeout: int = 10):
+        return self._responses[url]
+
+
+@pytest.mark.asyncio
+async def test_resolve_dataset_id_falls_back_to_known_2027() -> None:
+    """When Collection 2312 has no 2027 child dataset, fall back to KNOWN_YEAR_DATASETS[2027]."""
+    hass = MagicMock()
+    coordinator = MuslimPrayerCoordinator(hass, _make_entry())
+    session = _FakeSession({
+        "https://api-production.data.gov.sg/v2/public/api/collections/2312/metadata": _FakeResponse(
+            200, {"data": {"collectionMetadata": {"childDatasets": ["d_2026_only"]}}}
+        ),
+        "https://api-production.data.gov.sg/v2/public/api/datasets/d_2026_only/metadata": _FakeResponse(
+            200, {"data": {"name": "Muslim Prayer Timetable 2026"}}
+        ),
+    })
+
+    resolved = await coordinator._resolve_dataset_id(session, 2027)
+    assert resolved == KNOWN_YEAR_DATASETS[2027]
+
+
+@pytest.mark.asyncio
+async def test_resolve_dataset_id_uses_custom_dataset_option() -> None:
+    """User-configured custom standalone dataset ID is used when its title matches the year."""
+    hass = MagicMock()
+    coordinator = MuslimPrayerCoordinator(
+        hass, _make_entry(custom_dataset_id="d_custom_2028")
+    )
+    session = _FakeSession({
+        "https://api-production.data.gov.sg/v2/public/api/collections/2312/metadata": _FakeResponse(
+            200, {"data": {"collectionMetadata": {"childDatasets": []}}}
+        ),
+        "https://api-production.data.gov.sg/v2/public/api/datasets/d_custom_2028/metadata": _FakeResponse(
+            200, {"data": {"name": "Muslim Prayer Timetable 2028"}}
+        ),
+    })
+
+    assert await coordinator._resolve_dataset_id(session, 2028) == "d_custom_2028"
+    assert await coordinator._resolve_dataset_id(session, 2029) is None
