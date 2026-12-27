@@ -17,7 +17,7 @@ This directory contains **SG Muslim Prayer Timetable from MUIS**: a native Home 
 ## ✨ Features
 
 - **Yearly Offline Caching:** Downloads the prayer times once from `data.gov.sg` and saves them locally grouped by year (`muslim_prayers_{year}.json` in HA `.storage`).
-- **Config Flow UI:** Fully configurable via Settings -> Devices & Services. Users can input the custom collection ID (Default: `2312`).
+- **Config Flow & Options UI:** Fully configurable via Settings -> Devices & Services. Users can input a custom Collection ID (Default: `2312`) and optionally configure a standalone Dataset ID (e.g. `d_...`) via **Configure** if a future year is published outside Collection `2312`.
 - **Periodic Checks & Retry Logic:**
   - The coordinator runs a periodic background check every 2 hours to ensure the current year's data is loaded.
   - If a download attempt failed (e.g. internet down at startup or setup), it automatically retries every 2 hours until the data is successfully fetched and cached.
@@ -148,7 +148,7 @@ To cleanly remove a manual installation of this integration (e.g. before install
 
 ## 🤝 Credits & Acknowledgements
 
-- This integration is only possible due to the public availability of the [Singapore Muslim Prayer Timetables Collection (2312) on data.gov.sg](https://data.gov.sg/collections/2312/view).
-- Vibe coded with **Antigravity 2.91** using **Gemini 3.5 Flash** with directions from **ashcoding**.
+- This integration is only possible due to the public availability of the [Singapore Muslim Prayer Timetables Collection (2312) on data.gov.sg](https://data.gov.sg/collections/2312/view) and the standalone [Muslim Prayer Timetable 2027 dataset on data.gov.sg](https://data.gov.sg/datasets?query=muis&resultId=d_834d4037a006fcf90d5793012bf67ba9).
+- Originally vibe coded with **Antigravity 2.91** using **Gemini 3.5 Flash**, with the latest updates built using **Gemini Neon** with directions from **ashcoding**.
 
 
