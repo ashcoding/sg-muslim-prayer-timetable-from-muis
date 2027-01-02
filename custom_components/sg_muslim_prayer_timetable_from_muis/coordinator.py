@@ -1,6 +1,4 @@
-import os
 import logging
-import datetime
 from datetime import timedelta
 import aiohttp
 from homeassistant.core import HomeAssistant
@@ -14,12 +12,23 @@ from .const import (
     CONF_COLLECTION_ID,
     CONF_CUSTOM_DATASET_ID,
     KNOWN_YEAR_DATASETS,
+    GITHUB_PRAYER_URL_TEMPLATE,
+    GITHUB_ISLAMIC_CALENDAR_URL_TEMPLATE,
+    GITHUB_ISLAMIC_DATES_URL_TEMPLATE,
+    SGT,
 )
 
 _LOGGER = logging.getLogger(__name__)
 
+
+def _now_sgt():
+    """Return current datetime anchored to Singapore Time (UTC+8)."""
+    now = dt_util.now()
+    return now.astimezone(SGT) if now.tzinfo is not None else now.replace(tzinfo=SGT)
+
+
 class MuslimPrayerCoordinator:
-    """Class to manage fetching and caching SG Muslim Prayer Timetable from MUIS."""
+    """Manage fetching and caching SG Muslim Prayer Timetable & Islamic Dates from MUIS (UTC+8)."""
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry):
         self.hass = hass
@@ -27,45 +36,67 @@ class MuslimPrayerCoordinator:
         self.collection_id = entry.data.get(CONF_COLLECTION_ID)
         options = getattr(entry, "options", None) or {}
         self.custom_dataset_id = (options.get(CONF_CUSTOM_DATASET_ID) or "").strip() or None
-        
-        self.data = []  # Current year's data records
+
+        # Prayer timetable state
+        self.data: list[dict] = []
         self.data_year: int | None = None
-        self.next_year_data = []  # Preloaded next year's data (used in Dec)
+        self.data_source: str | None = None
+        self.next_year_data: list[dict] = []
         self.next_year_data_year: int | None = None
-        self.last_sync_success = None
+        self.next_year_last_sync: str | None = None
+        self.next_year_data_source: str | None = None
+
+        # Daily Islamic calendar (Gregorian -> Hijri + special_date)
+        self.islamic_calendar: list[dict] = []
+        self.islamic_calendar_year: int | None = None
+        self.next_year_islamic_calendar: list[dict] = []
+        self.next_year_islamic_calendar_year: int | None = None
+
+        # Key Islamic dates (events & Hijri month starts)
+        self.islamic_dates: list[dict] = []
+        self.islamic_dates_year: int | None = None
+        self.next_year_islamic_dates: list[dict] = []
+        self.next_year_islamic_dates_year: int | None = None
+
+        self.last_sync_success: str | None = None
         self.sync_status = "initial"
         self._periodic_listener = None
         self._last_next_year_check = None
 
     async def async_setup(self):
         """Set up the coordinator."""
-        # 1. Load current year's cached data or fetch if missing
         await self.async_load_current_year_data()
 
-        # 2. Register periodic listener to check/retry fetching data (every 2 hours)
         self._periodic_listener = async_track_time_interval(
             self.hass, self.async_periodic_check, timedelta(hours=2)
         )
         self.entry.async_on_unload(self._periodic_listener)
-        
-        # Trigger an immediate check at startup
-        await self.async_periodic_check(dt_util.now())
+
+        await self.async_periodic_check(_now_sgt())
 
     def _get_store(self, year: int) -> Store:
-        """Get the storage helper for a specific year."""
+        """Get the prayer timetable storage helper for a specific year."""
         return Store(self.hass, 1, f"muslim_prayers_{year}")
+
+    def _get_islamic_calendar_store(self, year: int) -> Store:
+        """Get the daily Islamic calendar storage helper for a specific year."""
+        return Store(self.hass, 1, f"muslim_islamic_calendar_{year}")
+
+    def _get_islamic_dates_store(self, year: int) -> Store:
+        """Get the Key Islamic Dates storage helper for a specific year."""
+        return Store(self.hass, 1, f"muslim_islamic_dates_{year}")
 
     def _set_fetch_failed(self, year: int) -> None:
         """Only mark sync_status as failed when fetching the current year fails."""
-        if year == dt_util.now().year:
+        if year == _now_sgt().year:
             self.sync_status = "failed"
 
     async def async_load_current_year_data(self):
-        """Load current year's data from cache, or fetch it if missing."""
-        today = dt_util.now().date()
+        """Load current year's prayer times & Islamic dates from cache, or fetch if missing."""
+        today = _now_sgt().date()
         current_year = today.year
-        
-        # Load current year cache
+
+        # 1. Prayer timetable for current year
         store = self._get_store(current_year)
         cached_data = await store.async_load()
         if cached_data:
@@ -73,19 +104,61 @@ class MuslimPrayerCoordinator:
             self.data = cached_data.get("records", [])
             self.data_year = current_year
             self.last_sync_success = cached_data.get("last_sync")
+            self.data_source = cached_data.get("source", "data.gov.sg")
             self.sync_status = "success"
         else:
             _LOGGER.warning("No cache found for %s. Fetching from API...", current_year)
             await self.async_fetch_individual_year(current_year)
 
-        # Preload next year's cache if we are in December
-        if today.month == 12:
-            next_year_store = self._get_store(current_year + 1)
-            next_year_cache = await next_year_store.async_load()
+        # 2. Islamic calendar & Key Islamic dates for current year
+        await self._load_or_fetch_islamic_data(current_year)
+
+        # 3. Preload next year's caches in November/December if already on disk
+        if today.month in (11, 12):
+            next_year = current_year + 1
+            next_year_cache = await self._get_store(next_year).async_load()
             if next_year_cache:
                 self.next_year_data = next_year_cache.get("records", [])
-                self.next_year_data_year = current_year + 1
-                _LOGGER.info("Preloaded next year's cached prayer times for %s", current_year + 1)
+                self.next_year_data_year = next_year
+                self.next_year_last_sync = next_year_cache.get("last_sync")
+                self.next_year_data_source = next_year_cache.get("source", "data.gov.sg")
+                _LOGGER.info("Preloaded next year's cached prayer times for %s", next_year)
+
+            next_cal_cache = await self._get_islamic_calendar_store(next_year).async_load()
+            if next_cal_cache:
+                self.next_year_islamic_calendar = next_cal_cache.get("days", [])
+                self.next_year_islamic_calendar_year = next_year
+
+            next_dates_cache = await self._get_islamic_dates_store(next_year).async_load()
+            if next_dates_cache:
+                self.next_year_islamic_dates = next_dates_cache.get("events", [])
+                self.next_year_islamic_dates_year = next_year
+
+    async def _load_or_fetch_islamic_data(self, year: int) -> None:
+        """Load cached Islamic calendar & Key Islamic dates for a year, fetching if missing."""
+        current_year = _now_sgt().year
+
+        cal_cache = await self._get_islamic_calendar_store(year).async_load()
+        if cal_cache and cal_cache.get("days"):
+            if year == current_year:
+                self.islamic_calendar = cal_cache["days"]
+                self.islamic_calendar_year = year
+            elif year == current_year + 1:
+                self.next_year_islamic_calendar = cal_cache["days"]
+                self.next_year_islamic_calendar_year = year
+        else:
+            await self.async_fetch_islamic_calendar(year)
+
+        dates_cache = await self._get_islamic_dates_store(year).async_load()
+        if dates_cache and dates_cache.get("events"):
+            if year == current_year:
+                self.islamic_dates = dates_cache["events"]
+                self.islamic_dates_year = year
+            elif year == current_year + 1:
+                self.next_year_islamic_dates = dates_cache["events"]
+                self.next_year_islamic_dates_year = year
+        else:
+            await self.async_fetch_islamic_dates(year)
 
     async def _resolve_dataset_id(
         self, session: aiohttp.ClientSession, year: int
@@ -178,97 +251,228 @@ class MuslimPrayerCoordinator:
 
         return None
 
+    async def _fetch_prayer_records_from_github(
+        self, session: aiohttp.ClientSession, year: int
+    ) -> list[dict] | None:
+        """Fallback: fetch prayer timetable JSON for `year` from ashcoding/sg-muis-prayer-data."""
+        url = GITHUB_PRAYER_URL_TEMPLATE.format(year=year)
+        _LOGGER.info("Trying GitHub fallback for %s prayer timetable: %s", year, url)
+        try:
+            async with session.get(url, timeout=15) as res:
+                if res.status != 200:
+                    _LOGGER.warning(
+                        "GitHub fallback for %s returned status %s", year, res.status
+                    )
+                    return None
+                payload = await res.json(content_type=None)
+                if isinstance(payload, list) and payload:
+                    return payload
+                if isinstance(payload, dict) and payload.get("records"):
+                    return payload["records"]
+        except Exception as err:
+            _LOGGER.warning("GitHub fallback failed for %s: %s", year, err)
+        return None
+
     async def async_fetch_individual_year(self, year: int) -> bool:
-        """Locate and cache a specific year's dataset from data.gov.sg."""
+        """Locate and cache a specific year's prayer timetable (data.gov.sg primary, GitHub fallback)."""
         try:
             async with aiohttp.ClientSession() as session:
+                records: list[dict] | None = None
+                source = "data.gov.sg"
+
+                # 1. Try data.gov.sg primary (Collection 2312 -> custom option -> KNOWN_YEAR_DATASETS)
                 target_resource_id = await self._resolve_dataset_id(session, year)
-                if not target_resource_id:
+                if target_resource_id:
+                    datastore_url = f"https://data.gov.sg/api/action/datastore_search?resource_id={target_resource_id}&limit=400"
+                    try:
+                        async with session.get(datastore_url, timeout=15) as ds_res:
+                            if ds_res.status == 200:
+                                ds_payload = await ds_res.json()
+                                if ds_payload.get("success"):
+                                    fetched = ds_payload.get("result", {}).get("records", [])
+                                    if fetched:
+                                        records = fetched
+                            else:
+                                _LOGGER.warning(
+                                    "Failed to download data.gov.sg datastore %s (status %s)",
+                                    target_resource_id,
+                                    ds_res.status,
+                                )
+                    except Exception as err:
+                        _LOGGER.warning(
+                            "Error downloading data.gov.sg datastore %s: %s",
+                            target_resource_id,
+                            err,
+                        )
+
+                # 2. Fallback to ashcoding/sg-muis-prayer-data on GitHub
+                if not records:
+                    records = await self._fetch_prayer_records_from_github(session, year)
+                    if records:
+                        source = "github_fallback"
+
+                if not records:
                     _LOGGER.warning(
-                        "Could not find dataset for year %s in collection %s or fallbacks",
+                        "Could not find dataset for year %s on data.gov.sg or GitHub fallback",
                         year,
-                        self.collection_id,
                     )
                     self._set_fetch_failed(year)
                     return False
 
-                # Download matching year's datastore records
-                datastore_url = f"https://data.gov.sg/api/action/datastore_search?resource_id={target_resource_id}&limit=400"
-                async with session.get(datastore_url, timeout=15) as ds_res:
-                    if ds_res.status != 200:
-                        _LOGGER.error(
-                            "Failed to download datastore for resource %s",
-                            target_resource_id,
-                        )
-                        self._set_fetch_failed(year)
-                        return False
+                # Cache the records locally
+                now_str = _now_sgt().isoformat()
+                year_store = self._get_store(year)
+                await year_store.async_save({
+                    "records": records,
+                    "last_sync": now_str,
+                    "source": source,
+                })
 
-                    ds_payload = await ds_res.json()
-                    if not ds_payload.get("success"):
-                        _LOGGER.error(
-                            "Datastore search returned unsuccessful: %s", ds_payload
-                        )
-                        self._set_fetch_failed(year)
-                        return False
+                current_year = _now_sgt().year
+                if year == current_year:
+                    self.data = records
+                    self.data_year = year
+                    self.last_sync_success = now_str
+                    self.data_source = source
+                    self.sync_status = "success"
+                elif year == current_year + 1:
+                    self.next_year_data = records
+                    self.next_year_data_year = year
+                    self.next_year_last_sync = now_str
+                    self.next_year_data_source = source
 
-                    records = ds_payload.get("result", {}).get("records", [])
-                    if not records:
-                        _LOGGER.error("No records found in datastore response")
-                        self._set_fetch_failed(year)
-                        return False
+                _LOGGER.info(
+                    "Successfully fetched and cached %s records for year %s (source: %s)",
+                    len(records),
+                    year,
+                    source,
+                )
+                return True
 
-                    # Cache the records locally
-                    now_str = dt_util.now().isoformat()
-                    year_store = self._get_store(year)
-                    await year_store.async_save({
-                        "records": records,
-                        "last_sync": now_str,
-                    })
-
-                    # Update current state if it matches active year
-                    current_year = dt_util.now().year
-                    if year == current_year:
-                        self.data = records
-                        self.data_year = year
-                        self.last_sync_success = now_str
-                        self.sync_status = "success"
-                    elif year == current_year + 1:
-                        self.next_year_data = records
-                        self.next_year_data_year = year
-
-                    _LOGGER.info(
-                        "Successfully fetched and cached %s records for year %s",
-                        len(records),
-                        year,
-                    )
-                    return True
-                        
         except Exception as err:
             _LOGGER.error("Error fetching and caching individual year %s: %s", year, err)
             self._set_fetch_failed(year)
             return False
 
+    async def async_fetch_islamic_calendar(self, year: int) -> bool:
+        """Fetch and cache the daily Islamic Calendar JSON from ashcoding/sg-muis-prayer-data."""
+        url = GITHUB_ISLAMIC_CALENDAR_URL_TEMPLATE.format(year=year)
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.get(url, timeout=15) as res:
+                    if res.status != 200:
+                        _LOGGER.debug(
+                            "Islamic Calendar for %s not available yet (status %s)",
+                            year,
+                            res.status,
+                        )
+                        return False
+                    payload = await res.json(content_type=None)
+                    days = payload.get("days", []) if isinstance(payload, dict) else []
+                    if not days:
+                        return False
+
+                    await self._get_islamic_calendar_store(year).async_save({
+                        "days": days,
+                        "last_sync": _now_sgt().isoformat(),
+                    })
+                    current_year = _now_sgt().year
+                    if year == current_year:
+                        self.islamic_calendar = days
+                        self.islamic_calendar_year = year
+                    elif year == current_year + 1:
+                        self.next_year_islamic_calendar = days
+                        self.next_year_islamic_calendar_year = year
+                    _LOGGER.info("Fetched and cached %s Islamic calendar days for %s", len(days), year)
+                    return True
+        except Exception as err:
+            _LOGGER.warning("Error fetching Islamic Calendar for %s: %s", year, err)
+            return False
+
+    async def async_fetch_islamic_dates(self, year: int) -> bool:
+        """Fetch and cache Key Islamic Dates JSON from ashcoding/sg-muis-prayer-data."""
+        url = GITHUB_ISLAMIC_DATES_URL_TEMPLATE.format(year=year)
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.get(url, timeout=15) as res:
+                    if res.status != 200:
+                        _LOGGER.debug(
+                            "Key Islamic Dates for %s not available yet (status %s)",
+                            year,
+                            res.status,
+                        )
+                        return False
+                    payload = await res.json(content_type=None)
+                    events = payload.get("events", []) if isinstance(payload, dict) else []
+                    if not events:
+                        return False
+
+                    await self._get_islamic_dates_store(year).async_save({
+                        "events": events,
+                        "last_sync": _now_sgt().isoformat(),
+                    })
+                    current_year = _now_sgt().year
+                    if year == current_year:
+                        self.islamic_dates = events
+                        self.islamic_dates_year = year
+                    elif year == current_year + 1:
+                        self.next_year_islamic_dates = events
+                        self.next_year_islamic_dates_year = year
+                    _LOGGER.info("Fetched and cached %s Key Islamic Dates for %s", len(events), year)
+                    return True
+        except Exception as err:
+            _LOGGER.warning("Error fetching Key Islamic Dates for %s: %s", year, err)
+            return False
+
     def _promote_next_year_if_ready(self, current_year: int) -> bool:
-        """Promote preloaded next-year data when the calendar year rolls over."""
+        """Promote preloaded next-year datasets when the calendar year rolls over (UTC+8)."""
+        promoted = False
         if (
             self.data_year != current_year
             and self.next_year_data
             and self.next_year_data_year == current_year
         ):
-            _LOGGER.info("Promoting preloaded schedule for %s", current_year)
+            _LOGGER.info("Promoting preloaded prayer schedule for %s", current_year)
             self.data = self.next_year_data
             self.data_year = current_year
+            if self.next_year_last_sync:
+                self.last_sync_success = self.next_year_last_sync
+            if self.next_year_data_source:
+                self.data_source = self.next_year_data_source
             self.next_year_data = []
             self.next_year_data_year = None
+            self.next_year_last_sync = None
+            self.next_year_data_source = None
             self.sync_status = "success"
-            return True
-        return False
+            promoted = True
+
+        if (
+            self.islamic_calendar_year != current_year
+            and self.next_year_islamic_calendar
+            and self.next_year_islamic_calendar_year == current_year
+        ):
+            self.islamic_calendar = self.next_year_islamic_calendar
+            self.islamic_calendar_year = current_year
+            self.next_year_islamic_calendar = []
+            self.next_year_islamic_calendar_year = None
+
+        if (
+            self.islamic_dates_year != current_year
+            and self.next_year_islamic_dates
+            and self.next_year_islamic_dates_year == current_year
+        ):
+            self.islamic_dates = self.next_year_islamic_dates
+            self.islamic_dates_year = current_year
+            self.next_year_islamic_dates = []
+            self.next_year_islamic_dates_year = None
+
+        return promoted
 
     async def async_periodic_check(self, now_time):
-        """Run periodic check to fetch current year data (if missing) and next year data (if in Nov/Dec and missing)."""
-        today = dt_util.now().date()
+        """Run periodic check for current year data and Nov/Dec next-year prefetch (UTC+8)."""
+        today = _now_sgt().date()
         current_year = today.year
-        
+
         # 1. Reload or promote current year's data if missing or stale from a previous year
         if not self.data or self.data_year != current_year:
             if not self._promote_next_year_if_ready(current_year):
@@ -283,33 +487,54 @@ class MuslimPrayerCoordinator:
                 else:
                     _LOGGER.info("Current year schedule data is missing. Reloading...")
                 await self.async_load_current_year_data()
-            
+
+        # Ensure current year Islamic calendar & Key Islamic dates are loaded if missing
+        if not self.islamic_calendar or self.islamic_calendar_year != current_year:
+            self._promote_next_year_if_ready(current_year)
+            if not self.islamic_calendar or self.islamic_calendar_year != current_year:
+                await self.async_fetch_islamic_calendar(current_year)
+        if not self.islamic_dates or self.islamic_dates_year != current_year:
+            self._promote_next_year_if_ready(current_year)
+            if not self.islamic_dates or self.islamic_dates_year != current_year:
+                await self.async_fetch_islamic_dates(current_year)
+
         # 2. Fetch next year's data in November/December if missing (once a week)
-        if today.month in [11, 12]:
+        if today.month in (11, 12):
             next_year = current_year + 1
-            next_year_store = self._get_store(next_year)
-            next_year_cache = await next_year_store.async_load()
-            
-            if not next_year_cache and not self.next_year_data:
-                now = dt_util.now()
+            next_year_cache = await self._get_store(next_year).async_load()
+            missing_prayer = not next_year_cache and not self.next_year_data
+            missing_cal = not self.next_year_islamic_calendar
+            missing_dates = not self.next_year_islamic_dates
+
+            if missing_prayer or missing_cal or missing_dates:
+                now = _now_sgt()
                 if (
                     self._last_next_year_check is None
                     or now - self._last_next_year_check > timedelta(days=7)
                 ):
                     self._last_next_year_check = now
-                    _LOGGER.info("It is %s but next year's schedule cache (%s) is missing. Checking API...", today.strftime("%B"), next_year)
-                    success = await self.async_fetch_individual_year(next_year)
-                    if success:
-                        _LOGGER.info("Successfully fetched and cached next year's (%s) schedule!", next_year)
-                    else:
-                        _LOGGER.warning("Could not find next year's (%s) schedule on data.gov.sg yet. Will retry in a week.", next_year)
+                    if missing_prayer:
+                        _LOGGER.info(
+                            "It is %s; checking for next year's (%s) prayer schedule...",
+                            today.strftime("%B"),
+                            next_year,
+                        )
+                        success = await self.async_fetch_individual_year(next_year)
+                        if not success:
+                            _LOGGER.warning(
+                                "Could not find next year's (%s) schedule yet. Will retry in a week.",
+                                next_year,
+                            )
+                    if missing_cal:
+                        await self.async_fetch_islamic_calendar(next_year)
+                    if missing_dates:
+                        await self.async_fetch_islamic_dates(next_year)
 
     def get_schedule_for_date(self, date_str: str):
-        """Get the prayer schedule record for a specific date (YYYY-MM-DD)."""
+        """Get the prayer schedule record for a specific date (YYYY-MM-DD, UTC+8)."""
         year = int(date_str.split("-")[0])
-        current_year = dt_util.now().year
-        
-        # Pick the active dataset array
+        current_year = _now_sgt().year
+
         if year == current_year:
             self._promote_next_year_if_ready(current_year)
             records = self.data if self.data_year == current_year else []
@@ -317,8 +542,47 @@ class MuslimPrayerCoordinator:
             records = self.next_year_data if self.next_year_data_year == year else []
         else:
             records = []
-        
+
         for rec in records:
             if rec.get("Date") == date_str:
                 return rec
         return None
+
+    def get_islamic_calendar_for_date(self, date_str: str) -> dict | None:
+        """Get the daily Hijri calendar entry for a specific Gregorian date (YYYY-MM-DD, UTC+8)."""
+        year = int(date_str.split("-")[0])
+        current_year = _now_sgt().year
+
+        if year == current_year:
+            self._promote_next_year_if_ready(current_year)
+            days = self.islamic_calendar if self.islamic_calendar_year == current_year else []
+        elif year == current_year + 1:
+            days = (
+                self.next_year_islamic_calendar
+                if self.next_year_islamic_calendar_year == year
+                else []
+            )
+        else:
+            days = []
+
+        for item in days:
+            if item.get("date") == date_str:
+                return item
+        return None
+
+    def get_next_islamic_event(self, today_str: str) -> dict | None:
+        """Return today's or the next upcoming Key Islamic Event on or after `today_str`."""
+        current_year = _now_sgt().year
+        self._promote_next_year_if_ready(current_year)
+
+        combined: list[dict] = []
+        if self.islamic_dates_year == current_year:
+            combined.extend(self.islamic_dates)
+        if self.next_year_islamic_dates_year == current_year + 1:
+            combined.extend(self.next_year_islamic_dates)
+
+        upcoming = [ev for ev in combined if ev.get("date", "") >= today_str]
+        if not upcoming:
+            return None
+        upcoming.sort(key=lambda ev: ev["date"])
+        return upcoming[0]

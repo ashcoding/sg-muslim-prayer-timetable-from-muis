@@ -54,9 +54,13 @@ async def test_year_rollover_promotes_preloaded_next_year_data() -> None:
     coordinator.next_year_data_year = 2027
 
     fake_now = datetime.datetime(2027, 1, 1, 0, 5)
-    with patch(
-        "custom_components.sg_muslim_prayer_timetable_from_muis.coordinator.dt_util.now",
-        return_value=fake_now,
+    with (
+        patch(
+            "custom_components.sg_muslim_prayer_timetable_from_muis.coordinator.dt_util.now",
+            return_value=fake_now,
+        ),
+        patch.object(coordinator, "async_fetch_islamic_calendar", new=AsyncMock()),
+        patch.object(coordinator, "async_fetch_islamic_dates", new=AsyncMock()),
     ):
         await coordinator.async_periodic_check(fake_now)
 
@@ -89,6 +93,8 @@ async def test_year_rollover_reloads_when_next_year_not_preloaded() -> None:
         patch.object(
             coordinator, "async_load_current_year_data", new=AsyncMock()
         ) as mock_load,
+        patch.object(coordinator, "async_fetch_islamic_calendar", new=AsyncMock()),
+        patch.object(coordinator, "async_fetch_islamic_dates", new=AsyncMock()),
     ):
         await coordinator.async_periodic_check(fake_now)
 
@@ -125,7 +131,7 @@ class _FakeResponse:
     async def __aexit__(self, *args):
         return False
 
-    async def json(self):
+    async def json(self, content_type=None):
         return self._payload
 
 
@@ -173,3 +179,61 @@ async def test_resolve_dataset_id_uses_custom_dataset_option() -> None:
 
     assert await coordinator._resolve_dataset_id(session, 2028) == "d_custom_2028"
     assert await coordinator._resolve_dataset_id(session, 2029) is None
+
+
+@pytest.mark.asyncio
+async def test_github_fallback_for_future_year_2028() -> None:
+    """When data.gov.sg has no 2028 dataset, fetch falls back to ashcoding/sg-muis-prayer-data."""
+    hass = MagicMock()
+    coordinator = MuslimPrayerCoordinator(hass, _make_entry())
+    gh_url = (
+        "https://raw.githubusercontent.com/ashcoding/sg-muis-prayer-data/main/"
+        "Year/2028/SG-MUIS-Prayer-Time-2028.json"
+    )
+    session = _FakeSession({
+        gh_url: _FakeResponse(
+            200,
+            {"year": 2028, "records": [{"Date": "2028-01-01", "Subuh": "05:44"}]},
+        ),
+    })
+
+    records = await coordinator._fetch_prayer_records_from_github(session, 2028)
+    assert records == [{"Date": "2028-01-01", "Subuh": "05:44"}]
+
+
+def test_islamic_calendar_and_next_event_lookup() -> None:
+    """Verify Hijri date and next upcoming Key Islamic Event lookups in UTC+8."""
+    hass = MagicMock()
+    coordinator = MuslimPrayerCoordinator(hass, _make_entry())
+    coordinator.islamic_calendar_year = 2027
+    coordinator.islamic_calendar = [
+        {
+            "date": "2027-01-02",
+            "day": "Saturday",
+            "hijri_day": 23,
+            "hijri_month": "Rejab",
+            "hijri_year": "1448H",
+            "hijri_date": "23 Rejab 1448H",
+            "special_date": None,
+        }
+    ]
+    coordinator.islamic_dates_year = 2027
+    coordinator.islamic_dates = [
+        {"event": "Israk Mikraj", "hijri_date": "27 Rejab 1448H", "date": "2027-01-06"},
+        {"event": "Nisfu Syaaban", "hijri_date": "15 Syaaban 1448H", "date": "2027-01-24"},
+    ]
+
+    # Simulate UTC host at 2027-01-01 20:00Z (= 2027-01-02 04:00 SGT!)
+    utc_now = datetime.datetime(2027, 1, 1, 20, 0, tzinfo=datetime.timezone.utc)
+    with patch(
+        "custom_components.sg_muslim_prayer_timetable_from_muis.coordinator.dt_util.now",
+        return_value=utc_now,
+    ):
+        cal = coordinator.get_islamic_calendar_for_date("2027-01-02")
+        assert cal is not None
+        assert cal["hijri_date"] == "23 Rejab 1448H"
+
+        nxt = coordinator.get_next_islamic_event("2027-01-02")
+        assert nxt is not None
+        assert nxt["event"] == "Israk Mikraj"
+        assert nxt["date"] == "2027-01-06"

@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.0.0.202701021601] - 2027-01-02
+### Added
+- Added automatic GitHub fallback to `ashcoding/sg-muis-prayer-data` (`Year/{year}/SG-MUIS-Prayer-Time-{year}.json`) whenever `data.gov.sg` does not have a year's dataset (including future years like 2028+).
+- Added `sensor.sg_muis_hijri_date` exposing today's official MUIS Hijri date (`hijri_day`, `hijri_month`, `hijri_year`, `special_date`) from `Islamic-Calendar/{year}/SG-MUIS-Islamic-Calendar-{year}.json`.
+- Added `sensor.sg_muis_next_islamic_event` exposing today's or the next upcoming MUIS Key Islamic Event (`date`, `hijri_date`, `days_until`, `is_today`, `events`) from `Islamic-Dates/{year}/SG-MUIS-Islamic-Dates-{year}.json`.
+- Anchored all date/time lookups strictly to **Singapore Time (`UTC+8`, `Asia/Singapore`)** and documented this in `README.md`, translations, and sensor attributes.
+- Added `data_source`, `has_islamic_calendar`, `has_islamic_dates`, and `timezone` attributes to `sensor.sg_muis_last_sync`.
+
+### Fixed
+- Preload cached next-year datasets in November as well as December on startup, and update `last_sync_success` when promoting preloaded next-year data on January 1.
+
 ## [1.0.0.202612270902] - 2026-12-27
 ### Added
 - Added fallback standalone dataset lookup (`KNOWN_YEAR_DATASETS`) for years published outside Collection `2312` on `data.gov.sg`, including the standalone 2027 timetable (`d_834d4037a006fcf90d5793012bf67ba9`).

@@ -1,14 +1,22 @@
 import datetime
 import logging
+import re
 from homeassistant.components.sensor import SensorEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN
+from .const import DOMAIN, SGT, TIMEZONE_LABEL
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _now_sgt() -> datetime.datetime:
+    """Return current datetime in Singapore Time (UTC+8)."""
+    now = dt_util.now()
+    return now.astimezone(SGT) if now.tzinfo is not None else now.replace(tzinfo=SGT)
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -17,18 +25,21 @@ async def async_setup_entry(
 ) -> None:
     """Set up the SG Muslim Prayer Timetable from MUIS sensors."""
     coordinator = hass.data[DOMAIN][entry.entry_id]
-    
+
     prayers = ["Subuh", "Syuruk", "Zohor", "Asar", "Maghrib", "Isyak"]
-    entities = [
+    entities: list[SensorEntity] = [
         MuslimPrayerSensor(coordinator, prayer)
         for prayer in prayers
     ]
+    entities.append(MuslimPrayerHijriDateSensor(coordinator))
+    entities.append(MuslimPrayerNextEventSensor(coordinator))
     entities.append(MuslimPrayerStatusSensor(coordinator))
-    
+
     async_add_entities(entities, update_before_add=True)
 
+
 class MuslimPrayerSensor(SensorEntity):
-    """Representation of a Muslim Prayer Time sensor."""
+    """Representation of a Singapore MUIS Muslim Prayer Time sensor (UTC+8)."""
 
     def __init__(self, coordinator, prayer_name):
         self.coordinator = coordinator
@@ -38,64 +49,122 @@ class MuslimPrayerSensor(SensorEntity):
         self._attr_device_class = "timestamp"
         self.entity_id = f"sensor.sg_muis_{prayer_name.lower()}_prayer"
 
+    def _parse_prayer_datetime(
+        self, target_date: datetime.date, time_str: str
+    ) -> datetime.datetime:
+        """Parse HH:MM (or space-separated H MM) into a Singapore UTC+8 datetime."""
+        hour, minute = map(int, re.split(r"[:\s]+", time_str.strip()))
+        if self.prayer_name in ("Zohor", "Asar", "Maghrib", "Isyak") and hour < 12:
+            if self.prayer_name != "Zohor" or hour < 11:
+                hour += 12
+        return datetime.datetime(
+            target_date.year, target_date.month, target_date.day, hour, minute, 0, tzinfo=SGT
+        )
 
     @property
     def native_value(self):
-        """Return the next upcoming timestamp for this specific prayer."""
-        now = dt_util.now()
-        today_str = now.strftime("%Y-%m-%d")
-        tomorrow_str = (now + datetime.timedelta(days=1)).strftime("%Y-%m-%d")
-        
-        # 1. Retrieve today's schedule
-        today_sched = self.coordinator.get_schedule_for_date(today_str)
+        """Return the next upcoming Singapore (UTC+8) timestamp for this prayer."""
+        now = _now_sgt()
+        today_date = now.date()
+        tomorrow_date = today_date + datetime.timedelta(days=1)
+
+        today_sched = self.coordinator.get_schedule_for_date(today_date.isoformat())
         if today_sched:
             time_str = today_sched.get(self.prayer_name)
             if time_str:
-                # Parse hour and minute (HH:MM)
-                hour, minute = map(int, time_str.split(":"))
-                
-                # Convert Zohor, Asar, Maghrib, Isyak to 24-hour format if in 12-hour format
-                if self.prayer_name in ["Zohor", "Asar", "Maghrib", "Isyak"]:
-                    if hour < 12:
-                        if self.prayer_name == "Zohor" and hour < 11:
-                            hour += 12
-                        elif self.prayer_name != "Zohor":
-                            hour += 12
-                
-                # Construct datetime object for today's prayer (SG is UTC+8)
-                tz = datetime.timezone(datetime.timedelta(hours=8))
-                prayer_time_today = datetime.datetime(
-                    now.year, now.month, now.day, hour, minute, 0, tzinfo=tz
-                )
-                
-                # If prayer time has not passed yet, return it
+                prayer_time_today = self._parse_prayer_datetime(today_date, time_str)
                 if now < prayer_time_today:
                     return prayer_time_today
 
-        # 2. If today's prayer has passed (or today's data is missing), roll over to tomorrow
-        tomorrow_sched = self.coordinator.get_schedule_for_date(tomorrow_str)
+        tomorrow_sched = self.coordinator.get_schedule_for_date(tomorrow_date.isoformat())
         if tomorrow_sched:
             time_str_tomorrow = tomorrow_sched.get(self.prayer_name)
             if time_str_tomorrow:
-                hour_t, minute_t = map(int, time_str_tomorrow.split(":"))
-                
-                if self.prayer_name in ["Zohor", "Asar", "Maghrib", "Isyak"]:
-                    if hour_t < 12:
-                        if self.prayer_name == "Zohor" and hour_t < 11:
-                            hour_t += 12
-                        elif self.prayer_name != "Zohor":
-                            hour_t += 12
-                
-                tomorrow_date = now + datetime.timedelta(days=1)
-                tz = datetime.timezone(datetime.timedelta(hours=8))
-                prayer_time_tomorrow = datetime.datetime(
-                    tomorrow_date.year, tomorrow_date.month, tomorrow_date.day,
-                    hour_t, minute_t, 0, tzinfo=tz
-                )
-                return prayer_time_tomorrow
+                return self._parse_prayer_datetime(tomorrow_date, time_str_tomorrow)
 
-        # 3. Graceful Failure: If no data is available, return None (reports as 'unavailable' in HA)
         return None
+
+    @property
+    def extra_state_attributes(self):
+        """Return timezone metadata."""
+        return {"timezone": TIMEZONE_LABEL}
+
+
+class MuslimPrayerHijriDateSensor(SensorEntity):
+    """Sensor exposing today's official MUIS Hijri date in Singapore (UTC+8)."""
+
+    def __init__(self, coordinator):
+        self.coordinator = coordinator
+        self._attr_name = "MUIS Hijri Date"
+        self._attr_unique_id = f"{coordinator.entry.entry_id}_hijri_date"
+        self._attr_icon = "mdi:calendar-month"
+        self.entity_id = "sensor.sg_muis_hijri_date"
+
+    def _today_entry(self) -> dict | None:
+        return self.coordinator.get_islamic_calendar_for_date(_now_sgt().date().isoformat())
+
+    @property
+    def native_value(self):
+        """Return today's Hijri date string (e.g. '23 Rejab 1448H')."""
+        entry = self._today_entry()
+        return entry.get("hijri_date") if entry else None
+
+    @property
+    def extra_state_attributes(self):
+        """Return structured Hijri date fields and any special date for today."""
+        entry = self._today_entry()
+        if not entry:
+            return {"timezone": TIMEZONE_LABEL}
+        return {
+            "gregorian_date": entry.get("date"),
+            "day": entry.get("day"),
+            "hijri_day": entry.get("hijri_day"),
+            "hijri_month": entry.get("hijri_month"),
+            "hijri_year": entry.get("hijri_year"),
+            "special_date": entry.get("special_date"),
+            "timezone": TIMEZONE_LABEL,
+        }
+
+
+class MuslimPrayerNextEventSensor(SensorEntity):
+    """Sensor exposing today's or the next upcoming MUIS Key Islamic Event (UTC+8)."""
+
+    def __init__(self, coordinator):
+        self.coordinator = coordinator
+        self._attr_name = "MUIS Next Islamic Event"
+        self._attr_unique_id = f"{coordinator.entry.entry_id}_next_islamic_event"
+        self._attr_icon = "mdi:star-crescent"
+        self.entity_id = "sensor.sg_muis_next_islamic_event"
+
+    def _next_event(self) -> dict | None:
+        return self.coordinator.get_next_islamic_event(_now_sgt().date().isoformat())
+
+    @property
+    def native_value(self):
+        """Return the name of the next upcoming Key Islamic Event."""
+        ev = self._next_event()
+        return ev.get("event") if ev else None
+
+    @property
+    def extra_state_attributes(self):
+        """Return event date, Hijri date, days until event, and full yearly list."""
+        today = _now_sgt().date()
+        ev = self._next_event()
+        if not ev:
+            return {"timezone": TIMEZONE_LABEL}
+        ev_date = datetime.date.fromisoformat(ev["date"])
+        days_until = (ev_date - today).days
+        return {
+            "date": ev.get("date"),
+            "gregorian_date": ev.get("gregorian_date"),
+            "day": ev.get("day"),
+            "hijri_date": ev.get("hijri_date"),
+            "days_until": days_until,
+            "is_today": days_until == 0,
+            "events": self.coordinator.islamic_dates,
+            "timezone": TIMEZONE_LABEL,
+        }
+
 
 class MuslimPrayerStatusSensor(SensorEntity):
     """Sensor to report the sync and data status of Muslim Prayer Timetables."""
@@ -109,16 +178,14 @@ class MuslimPrayerStatusSensor(SensorEntity):
     @property
     def native_value(self):
         """Return the sync status."""
-        today = dt_util.now().date()
-        # Verify if current year's data is loaded
+        today = _now_sgt().date()
         if not self.coordinator.data:
             return "missing_schedule_data"
-        
-        # If in November/December, verify next year's schedule status
-        if today.month in [11, 12]:
+
+        if today.month in (11, 12):
             if not self.coordinator.next_year_data:
                 return "awaiting_next_year_schedule"
-            
+
         return self.coordinator.sync_status
 
     @property
@@ -127,9 +194,12 @@ class MuslimPrayerStatusSensor(SensorEntity):
         return {
             "last_sync_success": self.coordinator.last_sync_success,
             "collection_id": self.coordinator.collection_id,
+            "data_source": self.coordinator.data_source,
             "has_current_year_data": len(self.coordinator.data) > 0,
             "has_next_year_data": len(self.coordinator.next_year_data) > 0,
             "current_year_records_count": len(self.coordinator.data),
             "next_year_records_count": len(self.coordinator.next_year_data),
+            "has_islamic_calendar": len(self.coordinator.islamic_calendar) > 0,
+            "has_islamic_dates": len(self.coordinator.islamic_dates) > 0,
+            "timezone": TIMEZONE_LABEL,
         }
-

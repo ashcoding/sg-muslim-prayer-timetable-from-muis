@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "SG Muslim Prayer Timetable from MUIS",
-        "description": "Configure the Collection ID (Default: 2312).",
+        "description": "Configure the Collection ID (Default: 2312). All prayer times and Islamic dates are in Singapore Time (UTC+8) for Singapore residents.",
         "data": {
           "collection_id": "Collection ID"
         }
@@ -14,7 +14,7 @@
     "step": {
       "init": {
         "title": "SG Muslim Prayer Timetable Options",
-        "description": "Optionally specify a standalone dataset ID (e.g. d_...) if a year is published outside Collection 2312.",
+        "description": "Optionally specify a standalone dataset ID (e.g. d_...) if a year is published outside Collection 2312. All times and dates use Singapore Time (UTC+8).",
         "data": {
           "custom_dataset_id": "Custom Standalone Dataset ID (Optional)"
         }

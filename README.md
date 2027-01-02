@@ -10,19 +10,23 @@
 
 # 🕋 SG Muslim Prayer Timetable from MUIS (Home Assistant Custom Integration)
 
-This directory contains **SG Muslim Prayer Timetable from MUIS**: a native Home Assistant custom integration that automates the tracking of accurate local prayer times in Singapore using open data from MUIS via https://data.gov.sg/.
+This directory contains **SG Muslim Prayer Timetable from MUIS**: a native Home Assistant custom integration that automates the tracking of accurate local prayer times, daily Hijri dates, and Key Islamic Events in **Singapore** using official open data from MUIS via https://data.gov.sg/ and the verified companion archive [`ashcoding/sg-muis-prayer-data`](https://github.com/ashcoding/sg-muis-prayer-data).
+
+> **Singapore Only (`UTC+8`):** All prayer times, Hijri calendar dates, and Key Islamic Dates are published by **MUIS (Majlis Ugama Islam Singapura)** for **Singapore** and are strictly anchored to **Singapore Time (`Asia/Singapore`, `UTC+8`)**.
 
 ---
 
 ## ✨ Features
 
-- **Yearly Offline Caching:** Downloads the prayer times once from `data.gov.sg` and saves them locally grouped by year (`muslim_prayers_{year}.json` in HA `.storage`).
+- **Yearly Offline Caching:** Downloads prayer times once from `data.gov.sg` and saves them locally grouped by year (`muslim_prayers_{year}` in HA `.storage`).
+- **Automatic GitHub Fallback (2027, 2028+):** Uses `data.gov.sg` (Collection `2312` → Custom Dataset ID → standalone dataset `d_834d4037a006fcf90d5793012bf67ba9` for 2027) as primary, and automatically falls back to [`ashcoding/sg-muis-prayer-data`](https://github.com/ashcoding/sg-muis-prayer-data) (`Year/{year}/SG-MUIS-Prayer-Time-{year}.json`) if `data.gov.sg` is unavailable or hasn't published the year yet.
+- **Daily Hijri Date & Key Islamic Dates:** Automatically fetches and caches MUIS's official daily Gregorian ↔ Hijri calendar (`Islamic-Calendar/{year}`) and Key Islamic Events (`Islamic-Dates/{year}`) from `ashcoding/sg-muis-prayer-data` — exposing `sensor.sg_muis_hijri_date` and `sensor.sg_muis_next_islamic_event`.
 - **Config Flow & Options UI:** Fully configurable via Settings -> Devices & Services. Users can input a custom Collection ID (Default: `2312`) and optionally configure a standalone Dataset ID (e.g. `d_...`) via **Configure** if a future year is published outside Collection `2312`.
 - **Periodic Checks & Retry Logic:**
   - The coordinator runs a periodic background check every 2 hours to ensure the current year's data is loaded.
   - If a download attempt failed (e.g. internet down at startup or setup), it automatically retries every 2 hours until the data is successfully fetched and cached.
-  - During November and December, it checks at most once a week for next year's schedule. Once the new dataset is found and cached locally, the network requests stop.
-- **Graceful Rollover & Failure:** If a new year arrives and the schedule is still not published, the entities quietly report as `unavailable` with a custom state on the status sensor rather than crashing.
+  - During November and December, it checks at most once a week for next year's schedule and Islamic dates. Once cached locally, network requests stop.
+- **Graceful Rollover & Failure:** Automatically promotes preloaded next-year datasets at Singapore midnight (`00:00 UTC+8`) on January 1 without needing a restart. If a new year arrives and data is still unavailable, entities quietly report `unavailable` with a diagnostic state on `sensor.sg_muis_last_sync`.
 
 ---
 
@@ -38,13 +42,17 @@ This directory contains **SG Muslim Prayer Timetable from MUIS**: a native Home 
 
 ## 📡 Exposed Entities
 
+All timestamps and dates are in **Singapore Time (`Asia/Singapore`, `UTC+8`)**:
+
 - `sensor.sg_muis_subuh_prayer` (Timestamp: Next Subuh)
 - `sensor.sg_muis_syuruk_prayer` (Timestamp: Next Syuruk)
 - `sensor.sg_muis_zohor_prayer` (Timestamp: Next Zohor)
 - `sensor.sg_muis_asar_prayer` (Timestamp: Next Asar)
 - `sensor.sg_muis_maghrib_prayer` (Timestamp: Next Maghrib)
 - `sensor.sg_muis_isyak_prayer` (Timestamp: Next Isyak)
-- `sensor.sg_muis_last_sync` (Status sensor: `success`, `missing_schedule_data`, or `awaiting_next_year_schedule`)
+- `sensor.sg_muis_hijri_date` (Today's official MUIS Hijri date, e.g. `23 Rejab 1448H`; attributes: `hijri_day`, `hijri_month`, `hijri_year`, `gregorian_date`, `special_date`, `timezone`)
+- `sensor.sg_muis_next_islamic_event` (Today's or next upcoming Key Islamic Event, e.g. `Israk Mikraj`, `Hari Raya Aidilfitri`; attributes: `date`, `gregorian_date`, `day`, `hijri_date`, `days_until`, `is_today`, `events`, `timezone`)
+- `sensor.sg_muis_last_sync` (Status sensor: `success`, `missing_schedule_data`, or `awaiting_next_year_schedule`; attributes include `data_source`, `has_islamic_calendar`, `has_islamic_dates`, `timezone`)
 
 ---
 
@@ -110,6 +118,46 @@ action:
       entity_id: light.bedroom_lights
     data:
       brightness_pct: 30
+```
+
+### 4. Dashboard Markdown Card: Hijri Date & Next Islamic Event Countdown
+Display today's official MUIS Hijri date and countdown to the next Key Islamic Event on your dashboard:
+
+```yaml
+type: markdown
+title: Islamic Calendar (Singapore, UTC+8)
+content: |
+  **Today:** {{ states('sensor.sg_muis_hijri_date') }}
+  {% set special = state_attr('sensor.sg_muis_hijri_date', 'special_date') %}
+  {% if special %}
+  **Today's Occasion:** {{ special }}
+  {% endif %}
+  **Next Event:** {{ states('sensor.sg_muis_next_islamic_event') }} ({{ state_attr('sensor.sg_muis_next_islamic_event', 'gregorian_date') }} — {{ state_attr('sensor.sg_muis_next_islamic_event', 'hijri_date') }})
+  {% set days = state_attr('sensor.sg_muis_next_islamic_event', 'days_until') %}
+  {% if days == 0 %}
+  *Happening today!*
+  {% else %}
+  *In {{ days }} day(s)*
+  {% endif %}
+```
+
+### 5. Send a Reminder Notification 1 Day Before a Key Islamic Date
+Notify your phone at 08:00 SGT the day before any MUIS Key Islamic Date (e.g. Beginning of Fasting, Hari Raya Aidilfitri, Hari Raya Aidiladha):
+
+```yaml
+alias: "Remind 1 Day Before Key Islamic Event"
+description: "Sends a morning reminder when a MUIS Key Islamic Event is tomorrow"
+trigger:
+  - trigger: time
+    at: "08:00:00"
+condition:
+  - condition: template
+    value_template: "{{ state_attr('sensor.sg_muis_next_islamic_event', 'days_until') == 1 }}"
+action:
+  - action: notify.notify
+    data:
+      title: "Tomorrow: {{ states('sensor.sg_muis_next_islamic_event') }}"
+      message: "{{ states('sensor.sg_muis_next_islamic_event') }} falls tomorrow ({{ state_attr('sensor.sg_muis_next_islamic_event', 'gregorian_date') }} / {{ state_attr('sensor.sg_muis_next_islamic_event', 'hijri_date') }})."
 ```
 
 ---
