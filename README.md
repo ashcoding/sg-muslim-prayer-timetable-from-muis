@@ -120,25 +120,56 @@ action:
       brightness_pct: 30
 ```
 
-### 4. Dashboard Markdown Card: Hijri Date & Next Islamic Event Countdown
-Display today's official MUIS Hijri date and countdown to the next Key Islamic Event on your dashboard:
+### 4. All-in-One Dashboard Card: Hijri Date, Moon Phase, Next Prayer Countdown & Next Islamic Event
+This **Markdown card** combines all prayer sensors, `sensor.sg_muis_hijri_date`, and `sensor.sg_muis_next_islamic_event` into a single compact dashboard widget using only built-in Home Assistant features (no extra frontend plugins required):
 
 ```yaml
 type: markdown
-title: Islamic Calendar (Singapore, UTC+8)
-content: |
-  **Today:** {{ states('sensor.sg_muis_hijri_date') }}
-  {% set special = state_attr('sensor.sg_muis_hijri_date', 'special_date') %}
-  {% if special %}
-  **Today's Occasion:** {{ special }}
-  {% endif %}
-  **Next Event:** {{ states('sensor.sg_muis_next_islamic_event') }} ({{ state_attr('sensor.sg_muis_next_islamic_event', 'gregorian_date') }} — {{ state_attr('sensor.sg_muis_next_islamic_event', 'hijri_date') }})
-  {% set days = state_attr('sensor.sg_muis_next_islamic_event', 'days_until') %}
-  {% if days == 0 %}
-  *Happening today!*
-  {% else %}
-  *In {{ days }} day(s)*
-  {% endif %}
+content: >
+  {%- set prayers = [
+    states.sensor.sg_muis_subuh_prayer,
+    states.sensor.sg_muis_zohor_prayer,
+    states.sensor.sg_muis_asar_prayer,
+    states.sensor.sg_muis_maghrib_prayer,
+    states.sensor.sg_muis_isyak_prayer
+  ] -%}
+  {%- set valid_prayers = prayers
+    | selectattr('state', 'ne', 'unavailable')
+    | selectattr('state', 'ne', 'unknown')
+    | list -%}
+  {%- set next_prayer = (valid_prayers | sort(attribute='state') | first)
+    if (valid_prayers | length > 0)
+    else states.sensor.sg_muis_subuh_prayer -%}
+  {%- set hijri_str = states('sensor.sg_muis_hijri_date') -%}
+  {%- set hijri_day = state_attr('sensor.sg_muis_hijri_date', 'hijri_day') | int(1) -%}
+  {%- set special_today = state_attr('sensor.sg_muis_hijri_date', 'special_date') -%}
+  {%- if hijri_day <= 7 -%}{%- set moon_icon = "mdi:moon-waxing-crescent" -%}
+  {%- elif hijri_day <= 12 -%}{%- set moon_icon = "mdi:moon-waxing-gibbous" -%}
+  {%- elif hijri_day <= 17 -%}{%- set moon_icon = "mdi:moon-full" -%}
+  {%- elif hijri_day <= 22 -%}{%- set moon_icon = "mdi:moon-waning-gibbous" -%}
+  {%- else -%}{%- set moon_icon = "mdi:moon-waning-crescent" -%}{%- endif -%}
+  {%- if next_prayer.state not in ['unavailable', 'unknown'] -%}
+    {%- set diff = as_datetime(next_prayer.state) - now() -%}
+    {%- set hrs = (diff.total_seconds() / 3600) | int(0) -%}
+    {%- set mins = ((diff.total_seconds() % 3600) / 60) | int(0) -%}
+    {%- set prayer_name = next_prayer.name | replace(' Prayer', '') -%}
+    {%- set prayer_time = as_timestamp(next_prayer.state) | timestamp_custom('%-I:%M%p') | lower -%}
+  {%- else -%}
+    {%- set hrs, mins, prayer_name, prayer_time = 0, 0, "Loading...", "--:--" -%}
+  {%- endif -%}
+  {%- set next_ev = states('sensor.sg_muis_next_islamic_event') -%}
+  {%- set ev_days = state_attr('sensor.sg_muis_next_islamic_event', 'days_until') -%}
+  {%- set ev_date = state_attr('sensor.sg_muis_next_islamic_event', 'gregorian_date') -%}
+  <center>
+  <font color="#2196F3" size="5"><ha-icon icon="{{ moon_icon }}" style="width: 24px; height: 24px;"></ha-icon> <b>{{ hijri_str }}</b></font><br>
+  <font color="grey" size="3">{{ now().strftime('%A, %d %b %Y') }}</font>
+  {%- if special_today -%}<br><font color="#FFB300" size="3"><ha-icon icon="mdi:star-crescent" style="width: 18px; height: 18px;"></ha-icon> <b>{{ special_today }}</b></font>{%- endif -%}
+  <br><br>
+  <font size="5"><ha-icon icon="mdi:mosque"></ha-icon> <b>Next: {{ prayer_name }}</b></font><br>
+  <font size="6">{{ prayer_time }}</font><br>
+  <font color="#2196F3" size="3"><b>In {{ '%02d' % hrs }} hrs {{ '%02d' % mins }} mins</b></font>
+  {%- if next_ev not in ['unknown', 'unavailable', 'None'] and not special_today -%}<br><br><font color="grey" size="2"><ha-icon icon="mdi:star-crescent" style="width: 16px; height: 16px; color: #FFB300;"></ha-icon> <b>{{ next_ev }}</b> • {{ ev_date }} (in {{ ev_days }} day{{ '' if ev_days == 1 else 's' }})</font>{%- endif -%}
+  </center>
 ```
 
 ### 5. Send a Reminder Notification 1 Day Before a Key Islamic Date
